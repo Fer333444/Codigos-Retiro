@@ -19,6 +19,7 @@ import httpx
 import requests
 from pywebpush import webpush, WebPushException
 from flask import Flask, render_template, request, redirect, url_for, flash, session, jsonify, send_from_directory, Blueprint, has_request_context, Response, abort, g
+from revision_cobradores import revision_del_dia
 from fichas_clientes import (AlmacenFichas, ConflictoFicha, PERMISO_FICHAS,
                             crear_catalogo, identidades_nuevas, coincide_busqueda)
 from werkzeug.utils import secure_filename
@@ -91,6 +92,7 @@ def inject_entorno():
     # Retorna True si la URL actual empieza con /pruebas
     consultar, editar = permisos_fichas()
     return dict(entorno_staging=es_entorno_staging(),
+                puede_revisar_cobradores=puede_revisar_cobradores(),
                 puede_consultar_fichas=consultar, puede_editar_fichas=editar)
 
 @app.template_filter('clave_cliente')
@@ -1532,6 +1534,12 @@ def api_saldar_deuda():
 
 @app.before_request
 def mantenimiento_datos():
+    if request.endpoint == 'revision_cobradores' or (
+        request.endpoint == 'static' and request.view_args.get('filename') in
+        ('revision_cobradores.css', 'revision_cobradores.js',
+         'bancos/pichincha.svg', 'bancos/guayaquil.svg', 'bancos/produbanco.png')
+    ):
+        return
     # Consultar/editar contactos nunca ejecuta mantenimiento de retiros o deudas.
     if request.blueprint == 'caidos' or request.endpoint in ('ficha_cliente', 'comprobante_ficha'):
         return
@@ -3617,6 +3625,54 @@ def usuario_actual_fichas():
     except Exception:
         app.logger.exception('No se pudo comprobar la autorización de fichas')
     return g.usuario_fichas
+
+
+def puede_revisar_cobradores():
+    # Willy es el nombre visible. El acceso depende de la cuenta de producción.
+    if session.get('usuario') != 'guillermo' or session.get('entorno') != 'produccion' or es_entorno_staging():
+        return False
+    actual = usuario_actual_fichas()
+    return actual.get('estado') == 'Activo' and actual.get('rol') == 'recaudador'
+
+
+def datos_revision_cobradores(dia):
+    if not SessionLocal:
+        return revision_del_dia(db_registros(), db_usuarios(), dia)
+
+    # Consultar cajas guardadas, incluso si el cobro se hizo en otro proceso.
+    with SessionLocal() as db:
+        usuarios = {u.username: u._mapping for u in db.query(
+            DBUsuario.username, DBUsuario.nombre, DBUsuario.rol, DBUsuario.estado, DBUsuario.permisos
+        ).order_by(DBUsuario.username)}
+        marca = dia.strftime('%d/%m/%Y')
+        filas = db.query(
+            DBRegistro.id, DBRegistro.fecha, DBRegistro.banco, DBRegistro.monto,
+            DBRegistro.asignado_a, DBRegistro.estado, DBRegistro.historial,
+            DBRegistro.usuario, DBRegistro.celular, DBRegistro.es_prueba,
+            DBRegistro.codigo_prueba, DBRegistro.entorno_staging
+        ).filter(
+            DBRegistro.estado == 'retirado',
+            DBRegistro.fecha.startswith(marca) | DBRegistro.historial.cast(Text).contains('[' + marca + ' ')
+        ).order_by(DBRegistro.id)
+        return revision_del_dia((r._mapping for r in filas), usuarios, dia)
+
+
+@app.get('/revision-cobradores')
+def revision_cobradores():
+    if not puede_revisar_cobradores():
+        abort(403)
+    ahora = hora_ecuador()
+    grupos = datos_revision_cobradores(ahora.date())
+    cierre = (ahora + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    plantilla = '_tarjetas_revision.html' if request.args.get('parcial') == '1' else 'revision_cobradores.html'
+    respuesta = Response(render_template(
+        plantilla, grupos=grupos, dia=ahora.date().isoformat(),
+        milisegundos_cierre=max(0, int((cierre - hora_ecuador()).total_seconds() * 1000)),
+        nombre_sesion=db_usuarios().get(session['usuario'], {}).get('nombre') or session['usuario'],
+        permite_cobrar='procesar_retiros' in (usuario_actual_fichas().get('permisos') or []),
+    ), mimetype='text/html')
+    respuesta.headers['Cache-Control'] = 'private, no-store'
+    return respuesta
 
 
 def permisos_fichas():

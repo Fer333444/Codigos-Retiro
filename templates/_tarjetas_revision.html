@@ -1,0 +1,41 @@
+{% macro logo_banco(fila) -%}
+    {% set archivos = {'pichincha': 'pichincha.svg', 'guayaquil': 'guayaquil.svg', 'produbanco': 'produbanco.png'} %}
+    {% if fila.logo in archivos %}
+        <img class="banco-logo logo-{{ fila.logo }}" alt="{{ fila.banco }}"
+             src="{{ url_for('static', filename='bancos/' ~ archivos[fila.logo]) }}">
+    {% else %}
+        <span class="banco-otro">{{ fila.banco }}</span>
+    {% endif %}
+{%- endmacro %}
+<section id="tarjetas" aria-label="Retiros completados por cobrador" data-dia="{{ dia }}" data-cierre="{{ milisegundos_cierre }}">
+{% for grupo in grupos %}
+    {% set cantidad = grupo.filas|length %}
+    {% set conteo = '1 código' if cantidad == 1 else cantidad|string ~ ' códigos' %}
+    <details class="tarjeta" data-cuenta="{{ grupo.cuenta }}" {% if loop.first and cantidad %}open{% endif %}>
+        <summary>
+            <span class="inicial" aria-hidden="true">{{ grupo.nombre[:1]|upper }}</span>
+            <span class="nombre">{{ grupo.nombre|upper }}</span>
+            <span class="cantidad">{{ conteo }}</span>
+            <strong class="total">{{ grupo.total }}</strong>
+            <svg class="flecha" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 9 7 7 7-7"/></svg>
+        </summary>
+        <div class="detalle">
+            {% if cantidad %}
+            <table aria-label="Retiros de {{ grupo.nombre }}">
+                <thead><tr><th scope="col">Código</th><th scope="col">Banco</th><th scope="col">Monto</th></tr></thead>
+                <tbody>
+                {% for fila in grupo.filas %}
+                    <tr><td>{{ loop.index }}</td><td>{{ logo_banco(fila) }}</td><td>{{ fila.monto }}</td></tr>
+                {% endfor %}
+                </tbody>
+            </table>
+            <div class="pie"><b>{{ conteo }}</b><span>Total retirado</span><strong>{{ grupo.total }}</strong></div>
+            {% else %}
+            <p class="vacio">Sin retiros completados hoy.</p>
+            {% endif %}
+        </div>
+    </details>
+{% else %}
+    <p class="vacio">No hay cobradores para mostrar.</p>
+{% endfor %}
+</section>

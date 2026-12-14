@@ -28,6 +28,7 @@
 {% if rol == 'supremo' %}<a href="/">{{ icono('documento') }} Links de Clientes</a><a href="/usuarios">{{ icono('usuario') }} Administrar usuarios</a>{% endif %}
 {% if rol == 'cobrador' or 'procesar_retiros' in mis_permisos %}<a href="/trabajador/{{ mi_usuario }}">{{ icono('bandeja') }} Mi Bandeja (Cobrar)</a>{% endif %}
 {% if puede_ver_caidos %}<a class="{{ 'seleccionado' if vista|default('') == 'listado' else '' }}" href="{{ url_for('caidos.listado') }}">{{ icono('grafico') }} Reportes</a>{% endif %}
+{% if puede_revisar_cobradores %}<a href="{{ url_for('revision_cobradores') }}">{{ icono('check') }} Revisión de Cobradores</a>{% endif %}
 <a class="{{ 'seleccionado' if vista|default('') == 'solicitudes' else '' }}" href="{{ url_for('caidos.solicitudes') }}">{{ icono('campana') }} Solicitudes de Reporte</a>
 {% if rol in ['supremo', 'reportes'] or 'ver_reportes' in mis_permisos %}<a href="/reportes?vista=historial">{{ icono('documento') }} Historial y Deudas</a>{% endif %}
 </nav></aside>

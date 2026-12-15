@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import Mock
 
 from flask import Flask, flash, jsonify, redirect, render_template, request, session, url_for
+from validacion_retiros import error_datos_retiro
 
 ROOT = Path(__file__).resolve().parents[1]
 MENSAJE_CERRADO = ('En este momento nuestro sistema de recepción de códigos se encuentra cerrado. '
@@ -42,6 +43,8 @@ class HorarioAtencionTest(unittest.TestCase):
                         enlaces_db={'ana': {'usuario': 'Ana', 'grupo': 'Clientes'}},
                         grupos_creados=['Clientes'], es_entorno_staging=lambda: False,
                         procesar_formulario_retiro=self.process, guardar_datos=self.save,
+                        _rechazar_procesar_formulario_retiro=lambda req, msg, **kw: (msg, kw.get('estado', 400)),
+                        error_datos_retiro=error_datos_retiro,
                         db_registros=Mock(return_value=[]), insertar_registro_retiro=self.insert,
                         descargar_imagen_desde_url=self.download)
         exec(self.code, self.env)
@@ -114,7 +117,7 @@ class HorarioAtencionTest(unittest.TestCase):
 
     def test_api_socio_no_descarga_ni_inserta_fuera_de_horario(self):
         data = {'cfo_ticket_id': 'prueba-1', 'banco': 'pichincha', 'monto': '70',
-                'usuario': 'Ana', 'url_imagen': 'https://example.invalid/prueba.png'}
+                'usuario': 'Ana', 'codigo_pichincha': '0012', 'url_imagen': 'https://example.invalid/prueba.png'}
         self.clock.return_value = datetime(2026, 11, 22, 12)
         response = self.client.post('/api/v1/recibir_ticket_socio', json=data)
         self.assertEqual(response.status_code, 403)

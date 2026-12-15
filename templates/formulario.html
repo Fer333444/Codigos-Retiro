@@ -158,7 +158,10 @@
         </div>
 
         {% with messages = get_flashed_messages(with_categories=true) %}
-            {% if messages %}
+            {% if error_retiro %}
+                {% set zona_reintento = 'zonaSubidaFoto' %}
+                {% include '_error_retiro.html' %}
+            {% elif messages %}
               {% for category, message in messages %}
                 <div class="mb-6 p-4 rounded-xl text-center font-bold text-sm {% if category == 'error' %}bg-red-500/10 text-red-400 border border-red-500/20{% else %}bg-[#064e3b] text-emerald-400 border border-emerald-600/50{% endif %}">
                     {{ message }}
@@ -167,7 +170,7 @@
             {% endif %}
         {% endwith %}
 
-        <div id="zonaSubidaFoto" class="mb-6">
+        <div id="zonaSubidaFoto" class="mb-6" tabindex="-1">
             <label class="block text-xs font-bold text-slate-400 mb-3 uppercase tracking-widest text-center">Sube tus capturas (App y SMS)</label>
             
             <div class="flex items-center justify-center w-full">

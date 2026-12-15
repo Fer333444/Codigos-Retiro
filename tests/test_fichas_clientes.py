@@ -358,7 +358,8 @@ class AplicacionTest(unittest.TestCase):
 
     def test_grupo_rechaza_clientes_ajenos(self):
         erp.enlaces_db['ana']['grupo'] = 'grupo'
-        response = self.client.post('/retiro_grupo/grupo', data={'usuarios_magis': 'intruso'})
+        with patch.object(erp, 'recepcion_codigos_abierta', return_value=True):
+            response = self.client.post('/retiro_grupo/grupo', data={'usuarios_magis': 'intruso'})
         self.assertEqual(response.status_code, 400)
 
     def test_autorizacion_releida_desde_base_sql(self):

@@ -185,11 +185,14 @@
             <div class="alert alert-closed">Sistema fuera de horario. Inténtalo más tarde.</div>
         {% else %}
 
-            {% if error %}
+            {% if error_retiro %}
+                {% set zona_reintento = 'zonaSubida' %}
+                {% include '_error_retiro.html' %}
+            {% elif error %}
                 <div class="alert alert-error">{{ error }}</div>
             {% endif %}
 
-            <div id="zonaSubida">
+            <div id="zonaSubida" tabindex="-1">
                 <form id="formSubida" onsubmit="return false;">
                     <input type="hidden" name="cliente_externo" value="{{ cliente_externo|default('Desconocido') }}">
                     <label class="upload-area" for="comprobanteInput">

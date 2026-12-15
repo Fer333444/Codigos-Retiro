@@ -20,6 +20,7 @@ import requests
 from pywebpush import webpush, WebPushException
 from flask import Flask, render_template, request, redirect, url_for, flash, session, jsonify, send_from_directory, Blueprint, has_request_context, Response, abort, g
 from revision_cobradores import revision_del_dia
+from validacion_retiros import error_datos_retiro, importe_retiro
 from fichas_clientes import (AlmacenFichas, ConflictoFicha, PERMISO_FICHAS,
                             crear_catalogo, identidades_nuevas, coincide_busqueda)
 from werkzeug.utils import secure_filename
@@ -846,27 +847,38 @@ def recibir_ticket_socio():
         return jsonify({'error': 'Sistema fuera de horario'}), 403
 
     data = request.get_json(silent=True)
-    if not data:
-        return jsonify({'error': 'JSON inválido'}), 400
+    if not isinstance(data, dict) or not data:
+        return _rechazar_ticket_socio('JSON inválido')
 
     cfo_ticket_id = data.get('cfo_ticket_id')
     if not cfo_ticket_id:
-        return jsonify({'error': 'cfo_ticket_id es requerido'}), 400
+        return _rechazar_ticket_socio('cfo_ticket_id es requerido')
 
     for r in db_registros():
         if r.get('referencia_externa') == cfo_ticket_id and r.get('origen_socio') == 'fercho':
             return jsonify({'error': 'Ticket duplicado'}), 409
 
-    banco = str(data.get('banco', '')).strip().lower()
+    banco = str(data.get('banco') or '').strip().lower()
+    banco = {'banco pichincha': 'pichincha', 'banco guayaquil': 'guayaquil',
+             'banco de guayaquil': 'guayaquil', 'banco produbanco': 'produbanco'}.get(banco, banco)
     monto_total_str = str(data.get('monto', '')).strip()
     usuario = str(data.get('usuario', 'Desconocido')).strip()
     celular = str(data.get('celular', '')).strip()
     cedula = str(data.get('cedula', '')).strip()
 
-    codigo_recibido = str(data.get('codigo_pichincha', '')).strip()
-    clave_retiro = str(data.get('guayaquil_retiro', '')).strip()
-    clave_envio = str(data.get('guayaquil_envio', '')).strip()
-    codigo_seguridad = str(data.get('seguridad', '')).strip()
+    def codigo(campo):
+        valor = data.get(campo)
+        return str(valor).strip() if type(valor) in (str, int) else ''
+
+    codigo_recibido = codigo('codigo_pichincha')
+    clave_retiro = codigo('guayaquil_retiro')
+    clave_envio = codigo('guayaquil_envio')
+    codigo_seguridad = codigo('seguridad')
+    # El socio envía códigos ya extraídos. Comprobarlos antes de descargar su imagen.
+    activos = sistema_config.get('bancos_activos', {})
+    error = error_datos_retiro(banco, monto_total_str, codigo_recibido, clave_retiro, clave_envio, activos)
+    if error:
+        return _rechazar_ticket_socio(error, 403 if not activos.get(banco, True) else 400)
 
     url_imagen = (
         data.get('url_imagen')
@@ -891,6 +903,8 @@ def recibir_ticket_socio():
 
     if error == 'duplicado':
         return jsonify({'error': 'Código de retiro duplicado'}), 409
+    if error or not transaccion_id:
+        return _rechazar_ticket_socio(error or 'No se pudo guardar el retiro.', 503)
 
     return jsonify({'status': 'ok'})
 
@@ -1146,7 +1160,7 @@ def auditar_movimientos_sistema(response):
         guardar_log_seguridad('BAJO', 'Visita de Página', f'👀 {usuario} entró a la sección', request, f"Ruta: {request.path}")
 
     # 2. Auditar Acciones (POST) — login se audita en vista_login
-    elif request.method == 'POST' and '/login' not in request.path:
+    elif request.method == 'POST' and '/login' not in request.path and not g.get('retiro_rechazado'):
         datos_seguros = {k: v for k, v in request.form.items() if 'password' not in k.lower() and 'imagen' not in k.lower()}
         rol_usuario = session.get('rol', 'Desconocido').upper()
         accion_traducida = traducir_accion(request.path, datos_seguros)
@@ -2140,7 +2154,7 @@ def retiro(token):
     if request.method == 'POST' and horario:
         banco_seleccionado = request.form.get('banco')
         if banco_seleccionado and not bancos_activos.get(banco_seleccionado, True):
-            return f"El banco {banco_seleccionado.capitalize()} se encuentra temporalmente fuera de servicio.", 403
+            return _rechazar_procesar_formulario_retiro(request, 'El banco seleccionado está fuera de servicio.', estado=403)
         return procesar_formulario_retiro(request, [link_data['usuario']])
         
     return render_template('formulario.html', usuario_pre=link_data['usuario'], es_grupo=False, form_action=url_for('retiro', token=token), recibo=session.pop('recibo_retiro', None), horario_activo=horario, bancos_activos=bancos_activos), (403 if request.method == 'POST' else 200)
@@ -2155,10 +2169,10 @@ def retiro_grupo(grupo):
     if request.method == 'POST' and horario:
         banco_seleccionado = request.form.get('banco')
         if banco_seleccionado and not bancos_activos.get(banco_seleccionado, True):
-            return f"El banco {banco_seleccionado.capitalize()} se encuentra temporalmente fuera de servicio.", 403
+            return _rechazar_procesar_formulario_retiro(request, 'El banco seleccionado está fuera de servicio.', estado=403)
         seleccionados = request.form.getlist('usuarios_magis')
         if not seleccionados or len(set(seleccionados)) != len(seleccionados) or any(u not in usuarios_del_grupo for u in seleccionados):
-            return 'Selecciona clientes válidos del grupo.', 400
+            return _rechazar_procesar_formulario_retiro(request, 'Selecciona clientes válidos del grupo.')
         return procesar_formulario_retiro(request, seleccionados)
         
     return render_template('formulario.html', es_grupo=True, nombre_grupo=grupo, usuarios_grupo=usuarios_del_grupo, form_action=url_for('retiro_grupo', grupo=grupo), recibo=session.pop('recibo_retiro', None), horario_activo=horario, bancos_activos=bancos_activos), (403 if request.method == 'POST' else 200)
@@ -2200,43 +2214,38 @@ def guardar_comprobantes_desde_bytes(items):
 def insertar_registro_retiro(banco, celular, cedula, monto_total_str, codigo_recibido, clave_retiro, clave_envio, codigo_seguridad, str_imagenes, lista_usuarios, origen_historial='Creado por Cliente', req=None, referencia_externa=None, origen_socio=None, es_prueba=False):
     import hashlib
 
+    # Última barrera común a todos los orígenes, antes de crear IDs, asignar o notificar.
+    error = error_datos_retiro(banco, monto_total_str, codigo_recibido, clave_retiro, clave_envio,
+                               sistema_config.get('bancos_activos', {}))
+    if error:
+        return None, error
+    monto_validado = importe_retiro(monto_total_str)
+    monto_total_str = format(monto_validado, '.2f')
     regs = db_registros()
     if es_entorno_staging():
         es_prueba = True
 
     tiempo_creacion = time.time()
 
-    # 1. Nuevos tiempos de expiración
-    if banco == 'guayaquil':
-        horas_expiracion = 12
-    elif banco in ['pichincha', 'produbanco']:
-        horas_expiracion = 3
-    else:
-        horas_expiracion = 2.5
-
+    horas_expiracion = 12 if banco == 'guayaquil' else 3
     tiempo_expiracion = tiempo_creacion + (horas_expiracion * 3600)
 
-    codigos_unidos = f"{codigo_recibido}{clave_retiro}{clave_envio}{codigo_seguridad}".strip()
+    # Solo los códigos validados llegan aquí. No emitir una transacción sin claves.
+    detalles = {'codigo_pichincha': codigo_recibido, 'guayaquil_retiro': clave_retiro,
+                'guayaquil_envio': clave_envio, 'seguridad': codigo_seguridad}
+    codigos_unidos = ''.join(valor or '' for valor in detalles.values()).strip()
+    hash_input = f"{monto_total_str}-{codigos_unidos}-{int(tiempo_creacion)}".encode('utf-8')
+    transaccion_id = f"TRX-{hashlib.md5(hash_input).hexdigest()[:8].upper()}"
 
-    if codigos_unidos:
-        # 2. Token Único para diferenciar códigos reciclados por el banco
-        token_diferenciador = int(tiempo_creacion)
-        hash_input = f"{monto_total_str}-{codigos_unidos}-{token_diferenciador}".encode('utf-8')
-        transaccion_id = f"TRX-{hashlib.md5(hash_input).hexdigest()[:8].upper()}"
-
-        # 3. Prevención de "Doble Clic" accidental (Solo bloquea si el MISMO código exacto se envió hace menos de 10 minutos)
-        for r in regs:
-            if r.get('banco') == banco and r.get('monto') == monto_total_str:
-                if r.get('detalles', {}).get('codigo_pichincha') == codigo_recibido and \
-                   r.get('detalles', {}).get('guayaquil_retiro') == clave_retiro and \
-                   r.get('detalles', {}).get('guayaquil_envio') == clave_envio and \
-                   r.get('detalles', {}).get('seguridad') == codigo_seguridad:
-
-                    diferencia_segundos = tiempo_creacion - r.get('timestamp_creacion', 0)
-                    if diferencia_segundos < 600:  # 600 segundos = 10 minutos
-                        return None, 'duplicado'
-    else:
-        transaccion_id = f"TRX-{int(tiempo_creacion)}"
+    # Evitar un doble envío del mismo código y monto durante diez minutos.
+    for r in regs:
+        if r.get('banco') != banco or tiempo_creacion - (r.get('timestamp_creacion') or 0) >= 600:
+            continue
+        anteriores = r.get('detalles') or {}
+        if importe_retiro(r.get('monto')) == monto_validado and all(
+            anteriores.get(k, '') == v for k, v in detalles.items()
+        ):
+            return None, 'duplicado'
 
     hora_actual = hora_ecuador().strftime('%d/%m/%Y %H:%M')
     asignado_a_quien = None
@@ -2289,7 +2298,7 @@ def insertar_registro_retiro(banco, celular, cedula, monto_total_str, codigo_rec
         'hora_limite': '',
         'expira_timestamp': tiempo_expiracion,
         'timestamp_creacion': tiempo_creacion,
-        'detalles': {'codigo_pichincha': codigo_recibido, 'guayaquil_retiro': clave_retiro, 'guayaquil_envio': clave_envio, 'seguridad': codigo_seguridad},
+        'detalles': detalles,
         'imagen': str_imagenes,
         'asignado_a': asignado_a_quien,
         'asignacion_estado': asignacion_estado,
@@ -2317,7 +2326,10 @@ def insertar_registro_retiro(banco, celular, cedula, monto_total_str, codigo_rec
                 if sum(e.get('usuario') == i['usuario'] for e in enlaces_db.values()) <= 1]
 
     regs.insert(0, nuevo_registro)
-    guardar_datos()
+    if guardar_datos() is False:
+        # No mantener un retiro fantasma si falló la escritura en disco o en la base.
+        regs.remove(nuevo_registro)
+        return None, 'No se pudo guardar el retiro. Vuelve a intentarlo.'
 
     if not es_entorno_staging():
         mensaje_nuevo = (
@@ -2419,7 +2431,9 @@ def vista_widget_retiro(form_action=None, forzar_codigo_prueba=False):
 
     banco_seleccionado = request.form.get('banco')
     if banco_seleccionado and not bancos_activos.get(banco_seleccionado, True):
-        return render_template('widget_retiro.html', usuario=usuario_widget, token=token, horario_activo=horario, bancos_activos=bancos_activos, cliente_externo=cliente_externo, referencia_externa=referencia_externa, modo_prueba=modo_prueba, form_action=form_action, es_codigo_prueba=forzar_codigo_prueba, error=f'El banco {banco_seleccionado.capitalize()} se encuentra temporalmente fuera de servicio.'), 403
+        return _rechazar_procesar_formulario_retiro(
+            request, 'El banco seleccionado está fuera de servicio.', modo_widget=True,
+            modo_prueba=modo_prueba, form_action=form_action, estado=403)
 
     # Se envía el origen modificado a la función principal de guardado
     return procesar_formulario_retiro(
@@ -2435,13 +2449,25 @@ def _extension_comprobante_valida(filename):
     return ext in EXTENSIONES_COMPROBANTE_PERMITIDAS
 
 
-def _rechazar_procesar_formulario_retiro(req, mensaje, modo_widget=False, modo_prueba='real', form_action=None):
+def _registrar_rechazo_retiro(mensaje):
+    # Evitar que la auditoría genérica anote este mismo intento como envío exitoso.
+    g.retiro_rechazado = True
+    guardar_log_seguridad('MEDIO', 'Retiro rechazado', mensaje, request)
+
+
+def _rechazar_ticket_socio(mensaje, estado=400):
+    _registrar_rechazo_retiro(mensaje)
+    return jsonify({'error': mensaje}), estado
+
+
+def _rechazar_procesar_formulario_retiro(req, mensaje, modo_widget=False, modo_prueba='real', form_action=None, estado=400):
+    _registrar_rechazo_retiro(mensaje)
+    horario = recepcion_codigos_abierta()
+    bancos_activos = sistema_config.get('bancos_activos', {})
     if modo_widget:
-        horario = recepcion_codigos_abierta()
-        bancos_activos = sistema_config.get('bancos_activos', {'pichincha': True, 'guayaquil': True, 'produbanco': True})
-        token = req.form.get('token', '').strip()
-        usuario_widget = req.form.get('usuario', 'Widget-Externo')
-        cliente_externo = req.form.get('cliente_externo', 'Desconocido')
+        token = req.args.get('token', req.form.get('token', '')).strip()
+        usuario_widget = enlaces_db.get(token, {}).get('usuario') or req.args.get('usuario') or req.form.get('usuario', 'Widget-Externo')
+        cliente_externo = req.form.get('cliente_externo') or req.args.get('cliente', 'Desconocido')
         referencia_externa = (req.form.get('referencia_externa') or req.args.get('referencia_externa') or '').strip()
         return render_template(
             'widget_retiro.html',
@@ -2453,10 +2479,18 @@ def _rechazar_procesar_formulario_retiro(req, mensaje, modo_widget=False, modo_p
             referencia_externa=referencia_externa,
             modo_prueba=modo_prueba,
             form_action=form_action,
-            error=mensaje,
-        ), 400
-    flash(mensaje, 'error')
-    return redirect(req.url)
+            es_codigo_prueba=modo_prueba == 'prueba',
+            error_retiro=mensaje,
+        ), estado
+    # Reconstruir el formulario desde el enlace, sin confiar en identificadores del envío.
+    grupo = req.view_args.get('grupo')
+    usuario = enlaces_db.get(req.view_args.get('token'), {}).get('usuario')
+    miembros = [d['usuario'] for d in enlaces_db.values() if d.get('grupo') == grupo] if grupo else []
+    return render_template(
+        'formulario.html', es_grupo=bool(grupo), nombre_grupo=grupo, usuarios_grupo=miembros,
+        usuario_pre=usuario, form_action=url_for(req.endpoint, **req.view_args), recibo=None,
+        horario_activo=horario, bancos_activos=bancos_activos, error_retiro=mensaje,
+    ), estado
 
 
 def validar_codigos_manuales_retiro(req, banco):
@@ -2491,65 +2525,39 @@ def procesar_formulario_retiro(req, usuarios, modo_widget=False, origen_historia
     clave_envio = req.form.get('clave_envio', '')
     codigo_seguridad = req.form.get('codigo_seguridad', '')
 
-    error_codigo = validar_codigos_manuales_retiro(req, banco)
-    if error_codigo:
+    def rechazar(mensaje, estado=400):
         return _rechazar_procesar_formulario_retiro(
-            req, error_codigo, modo_widget=modo_widget,
-            modo_prueba=modo_prueba, form_action=form_action,
+            req, mensaje, modo_widget=modo_widget, modo_prueba=modo_prueba,
+            form_action=form_action, estado=estado,
         )
 
+    # Validar también cuando el navegador no envía ningún campo.
+    error = error_datos_retiro(banco, monto_total_str, codigo_recibido, clave_retiro, clave_envio,
+                               sistema_config.get('bancos_activos', {}))
+    if error:
+        return rechazar(error)
+    error_codigo = validar_codigos_manuales_retiro(req, banco)
+    if error_codigo:
+        return rechazar(error_codigo)
+
+    monto_total = importe_retiro(monto_total_str)
+    monto_total_str = format(monto_total, '.2f')
     is_split = len(usuarios) > 1
     if is_split:
-        try:
-            monto_total = float(str(monto_total_str).replace(',', '.').strip())
-        except (TypeError, ValueError):
-            return _rechazar_procesar_formulario_retiro(
-                req,
-                'El monto total del retiro no es válido.',
-                modo_widget=modo_widget,
-                modo_prueba=modo_prueba,
-                form_action=form_action,
-            )
+        desglose = [importe_retiro(req.form.get(f'monto_usuario_{u}')) for u in usuarios]
+        if None in desglose:
+            return rechazar('Ingresa un monto válido mayor a cero para cada cliente seleccionado.')
+        if sum(desglose) != monto_total:
+            return rechazar('La suma de los montos por cliente debe coincidir con el total del retiro.')
 
-        suma_desglose = 0.0
-        for u in usuarios:
-            monto_u_raw = req.form.get(f'monto_usuario_{u}', '')
-            try:
-                suma_desglose += float(str(monto_u_raw).replace(',', '.').strip())
-            except (TypeError, ValueError):
-                return _rechazar_procesar_formulario_retiro(
-                    req,
-                    f'El monto desglosado para "{u}" no es válido.',
-                    modo_widget=modo_widget,
-                    modo_prueba=modo_prueba,
-                    form_action=form_action,
-                )
-
-        if round(suma_desglose, 2) != round(monto_total, 2):
-            return _rechazar_procesar_formulario_retiro(
-                req,
-                f'La suma del desglose (${suma_desglose:.2f}) no coincide con el monto total (${monto_total:.2f}).',
-                modo_widget=modo_widget,
-                modo_prueba=modo_prueba,
-                form_action=form_action,
-            )
-
-    imagenes = req.files.getlist('comprobante')
+    imagenes = [img for img in req.files.getlist('comprobante') if img and img.filename]
+    if any(not _extension_comprobante_valida(img.filename) for img in imagenes):
+        return rechazar('Solo se permiten imágenes en formato PNG, JPG, JPEG o WEBP.')
     nombres_imagenes = []
-
     for img in imagenes:
-        if img and img.filename != '':
-            if not _extension_comprobante_valida(img.filename):
-                return _rechazar_procesar_formulario_retiro(
-                    req,
-                    'Solo se permiten imágenes en formato PNG, JPG, JPEG o WEBP.',
-                    modo_widget=modo_widget,
-                    modo_prueba=modo_prueba,
-                    form_action=form_action,
-                )
-            nombre = secure_filename(f"{hora_ecuador().strftime('%Y%m%d%H%M%S')}_{img.filename}")
-            img.save(os.path.join(app.config['UPLOAD_FOLDER'], nombre))
-            nombres_imagenes.append(nombre)
+        nombre = secure_filename(f"{hora_ecuador().strftime('%Y%m%d%H%M%S')}_{img.filename}")
+        img.save(os.path.join(app.config['UPLOAD_FOLDER'], nombre))
+        nombres_imagenes.append(nombre)
     str_imagenes = ",".join(nombres_imagenes) if nombres_imagenes else None
 
     transaccion_id, error = insertar_registro_retiro(
@@ -2564,6 +2572,7 @@ def procesar_formulario_retiro(req, usuarios, modo_widget=False, origen_historia
     )
 
     if error == 'duplicado':
+        _registrar_rechazo_retiro('Este código de retiro ya fue registrado.')
         if modo_widget:
             horario = recepcion_codigos_abierta()
             bancos_activos = sistema_config.get('bancos_activos', {'pichincha': True, 'guayaquil': True, 'produbanco': True})
@@ -2575,16 +2584,10 @@ def procesar_formulario_retiro(req, usuarios, modo_widget=False, origen_historia
         flash('⚠️ ADVERTENCIA: Este código de retiro ya fue ingresado al sistema. No se puede duplicar.', 'error')
         return redirect(req.url)
 
-    if modo_widget:
-        if not transaccion_id:
-            horario = recepcion_codigos_abierta()
-            bancos_activos = sistema_config.get('bancos_activos', {'pichincha': True, 'guayaquil': True, 'produbanco': True})
-            token = req.form.get('token', '').strip()
-            usuario_widget = req.form.get('usuario', 'Widget-Externo')
-            cliente_externo = req.form.get('cliente_externo', 'Desconocido')
-            referencia_externa = (req.form.get('referencia_externa') or req.args.get('referencia_externa') or '').strip()
-            return render_template('widget_retiro.html', usuario=usuario_widget, token=token, horario_activo=horario, bancos_activos=bancos_activos, cliente_externo=cliente_externo, referencia_externa=referencia_externa, modo_prueba=modo_prueba, form_action=form_action, error='No se pudo guardar el código. Intenta de nuevo.'), 500
+    if error or not transaccion_id:
+        return rechazar(error or 'No se pudo guardar el retiro. Vuelve a intentarlo.', 503)
 
+    if modo_widget:
         return render_widget_postmessage_exito(
             monto_total_str,
             str_imagenes,

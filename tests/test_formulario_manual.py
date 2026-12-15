@@ -9,6 +9,7 @@ from unittest.mock import Mock
 
 from flask import Flask, redirect, session
 from werkzeug.datastructures import MultiDict
+from validacion_retiros import error_datos_retiro, importe_retiro
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -27,6 +28,8 @@ class FormularioManualTest(unittest.TestCase):
         self.insertar = Mock(return_value=('TRX-PRUEBA', None))
         self.rechazar = Mock(side_effect=lambda req, mensaje, **kwargs: (mensaje, 400))
         self.env = dict(re=re, insertar_registro_retiro=self.insertar,
+                        error_datos_retiro=error_datos_retiro, importe_retiro=importe_retiro,
+                        sistema_config={},
                         _rechazar_procesar_formulario_retiro=self.rechazar,
                         session=session, redirect=redirect, flash=Mock(),
                         hora_ecuador=lambda: datetime(2026, 11, 16, 12, 0),

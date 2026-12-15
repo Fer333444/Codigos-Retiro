@@ -1,0 +1,10 @@
+<section role="alert" aria-labelledby="tituloErrorRetiro"
+         style="padding: 16px; margin-bottom: 18px; border-radius: 12px; color: #881337; background: #fff1f2; border: 1px solid #fecdd3; text-align: center; line-height: 1.45">
+    <strong id="tituloErrorRetiro" style="font-size: 16px">No se pudo registrar tu retiro</strong>
+    <p style="font-size: 14px; margin: 8px 0">{{ error_retiro }}</p>
+    <p style="font-size: 13px; margin: 8px 0 12px">Revisa tu conexión y vuelve a enviar los datos.</p>
+    <button type="button" style="background: #1d4ed8; color: white; font-weight: 700; border: 0; padding: 11px 18px; border-radius: 9px; cursor: pointer"
+            onclick="this.closest('section').hidden = true; document.getElementById('{{ zona_reintento }}').focus()">
+        Volver a intentar
+    </button>
+</section>
